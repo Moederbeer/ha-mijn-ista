@@ -43,6 +43,20 @@ IMPORT_HISTORY_SCHEMA = vol.Schema(
 # imported, so the extra fetch never duplicates history.
 _FULL_FETCH_DELAY = 15
 
+# Entities that v1.2.0 made "disabled by default" (change-vs-last-period,
+# building averages, month building averages, temperature sensors). Entries
+# created before that keep their registry state — ``enabled_default`` only
+# applies when a registry entry is first created — so a one-time migration
+# applies the new default to them. The unique_id suffixes are
+# language-independent and shared by every entry version since v1.
+_D_LIST_UNIQUE_ID_SUFFIXES = (
+    "_annual_diff_pct",
+    "_building_avg_annual",
+    "_month_building_avg",
+    "_avg_temp_current_period",
+    "_avg_temp_previous_period",
+)
+
 
 async def _async_handle_import_history(call: ServiceCall) -> None:
     """Catch up on historic data; with ``force``, re-import everything.
@@ -104,10 +118,13 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
     are now named after ista's room field), and re-enable entities that the
     integration had disabled so the new disabled-by-default set applies. The
     user's own enable/disable choices are preserved.
+    v3 → v4: apply the v1.2.0 disabled-by-default set to registry entries
+    that predate it (HA only honours ``enabled_default`` when an entry is
+    first created). Entities the user disabled themselves keep their state.
     """
-    if config_entry.version > 3:
+    if config_entry.version > 4:
         _LOGGER.error(
-            "mijn_ista config entry version %s is newer than supported (3)",
+            "mijn_ista config entry version %s is newer than supported (4)",
             config_entry.version,
         )
         return False
@@ -134,6 +151,22 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
             if updates:
                 registry.async_update_entity(ent.entity_id, **updates)
         hass.config_entries.async_update_entry(config_entry, version=3)
+
+    if config_entry.version < 4:
+        _LOGGER.debug("Migrating mijn_ista config entry to version 4")
+        registry = entity_registry.async_get(hass)
+        for ent in list(registry.entities.values()):
+            if ent.config_entry_id != config_entry.entry_id:
+                continue
+            if not ent.unique_id or not ent.unique_id.endswith(
+                _D_LIST_UNIQUE_ID_SUFFIXES
+            ):
+                continue
+            if ent.disabled_by is None:
+                registry.async_update_entity(
+                    ent.entity_id, disabled_by=RegistryEntryDisabler.INTEGRATION
+                )
+        hass.config_entries.async_update_entry(config_entry, version=4)
 
     return True
 

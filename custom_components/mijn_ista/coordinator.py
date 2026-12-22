@@ -27,6 +27,42 @@ _COORDINATOR_HAS_CONFIG_ENTRY = (
     "config_entry" in inspect.signature(DataUpdateCoordinator.__init__).parameters
 )
 
+# ista's Keycloak identity provider suppresses its login form while an SSO
+# session cookie from a previous login is still alive: re-authenticating then
+# gets a formless page and the login aborts with a connection error, which
+# took every sensor unavailable for a full update interval (24 h). Dropping
+# the provider's cookies before each login forces a fresh form. The app
+# session cookies on mijn.ista.nl are kept, so if a login still fails the
+# previous session can serve the data calls.
+_SSO_DOMAIN_HINTS = ("login.", "keycloak", "sso.")
+
+# Login retries for transient provider blips (403/5xx waves). The delays
+# keep the worst case inside the coordinator's 100 s update timeout.
+_LOGIN_ATTEMPTS = 3
+_LOGIN_RETRY_DELAYS = (5, 15)
+
+
+def _clear_sso_cookies(api: MijnIstaAPI) -> None:
+    """Remove identity-provider cookies from the shared aiohttp session."""
+    jar = getattr(getattr(api, "_session", None), "cookie_jar", None)
+    cookies = getattr(jar, "_cookies", None)
+    if not isinstance(cookies, dict):
+        return
+    removed = 0
+    for key in list(cookies):
+        domain = key[0] if isinstance(key, tuple) and key else str(key)
+        domain = (domain or "").lower()
+        if not any(hint in domain for hint in _SSO_DOMAIN_HINTS):
+            continue
+        paths = cookies[key]
+        for path in list(paths):
+            removed += len(paths[path])
+            paths.pop(path, None)
+        if not paths:
+            cookies.pop(key, None)
+    if removed:
+        _LOGGER.debug("mijn.ista.nl: cleared %d SSO cookie(s) before login", removed)
+
 
 # ── data model ──────────────────────────────────────────────────────────────
 
@@ -381,10 +417,38 @@ class MijnIstaCoordinator(DataUpdateCoordinator):
         except TimeoutError as exc:
             raise UpdateFailed("mijn.ista.nl data fetch timed out after 100s") from exc
 
+    async def _async_login_and_get_users(self) -> dict[str, Any]:
+        """Authenticate with fresh SSO cookies and fetch the address list.
+
+        Retries transient connection errors: ista's provider occasionally
+        answers with a 403/5xx blip, and one failed login would otherwise
+        keep every sensor unavailable for a full update interval.
+        ``MijnIstaAuthError`` is not retried — bad credentials stay bad.
+        """
+        last_exc: MijnIstaConnectionError | None = None
+        for attempt in range(_LOGIN_ATTEMPTS):
+            _clear_sso_cookies(self.api)
+            try:
+                await self.api.authenticate()
+                return await self.api.get_user_values()
+            except MijnIstaConnectionError as exc:
+                last_exc = exc
+                if attempt < _LOGIN_ATTEMPTS - 1:
+                    delay = _LOGIN_RETRY_DELAYS[attempt]
+                    _LOGGER.warning(
+                        "mijn.ista.nl: login failed (%s); retry %d/%d in %ds",
+                        exc,
+                        attempt + 1,
+                        _LOGIN_ATTEMPTS - 1,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+        assert last_exc is not None
+        raise last_exc
+
     async def _fetch_all(self) -> dict[str, CustomerData]:
         try:
-            await self.api.authenticate()
-            user_data = await self.api.get_user_values()
+            user_data = await self._async_login_and_get_users()
 
             result: dict[str, CustomerData] = {}
 

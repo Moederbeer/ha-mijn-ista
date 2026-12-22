@@ -176,8 +176,8 @@ class TestMigrateEntry:
 
         assert result is True
         assert "language" not in entry.data
-        # v1 chains through v2 to the current version 3.
-        assert entry.version == 3
+        # v1 chains through v2, v3 and v4 to the current version.
+        assert entry.version == 4
 
     async def test_migrate_v2_clears_names_and_reenables(self, hass: HomeAssistant):
         """v2→v3 clears friendly-name overrides and re-enables entities that
@@ -212,7 +212,7 @@ class TestMigrateEntry:
         result = await async_migrate_entry(hass, entry)
 
         assert result is True
-        assert entry.version == 3
+        assert entry.version == 4
         assert reg.async_get(renamed.entity_id).name is None
         assert reg.async_get(int_disabled.entity_id).disabled_by is None
         assert (
@@ -220,10 +220,55 @@ class TestMigrateEntry:
             == RegistryEntryDisabler.USER
         )
 
-    async def test_migrate_v3_is_noop(self, hass: HomeAssistant):
-        """Already-v3 entries should pass through unchanged."""
+    async def test_migrate_v3_disables_dlist_entities(self, hass: HomeAssistant):
+        """v3→v4 disables the v1.2.0 disabled-by-default set on registry
+        entries that predate it; entities the user disabled keep their state."""
+        from homeassistant.helpers import entity_registry as er
+        from homeassistant.helpers.entity_registry import RegistryEntryDisabler
+
         entry = MockConfigEntry(
             domain=DOMAIN, data=ENTRY_DATA, options=ENTRY_OPTIONS, version=3
+        )
+        entry.add_to_hass(hass)
+        reg = er.async_get(hass)
+        dlist_change = reg.async_get_or_create(
+            "sensor", DOMAIN, "cuid1_svc1_annual_diff_pct", config_entry=entry
+        )
+        dlist_temp = reg.async_get_or_create(
+            "sensor", DOMAIN, "cuid1_avg_temp_current_period", config_entry=entry
+        )
+        regular = reg.async_get_or_create(
+            "sensor", DOMAIN, "cuid1_svc1_annual_current", config_entry=entry
+        )
+        user_off = reg.async_get_or_create(
+            "sensor", DOMAIN, "cuid1_svc2_building_avg_annual", config_entry=entry
+        )
+        reg.async_update_entity(user_off.entity_id, disabled_by=RegistryEntryDisabler.USER)
+
+        from custom_components.mijn_ista import async_migrate_entry
+
+        result = await async_migrate_entry(hass, entry)
+
+        assert result is True
+        assert entry.version == 4
+        assert (
+            reg.async_get(dlist_change.entity_id).disabled_by
+            == RegistryEntryDisabler.INTEGRATION
+        )
+        assert (
+            reg.async_get(dlist_temp.entity_id).disabled_by
+            == RegistryEntryDisabler.INTEGRATION
+        )
+        assert reg.async_get(regular.entity_id).disabled_by is None
+        assert (
+            reg.async_get(user_off.entity_id).disabled_by
+            == RegistryEntryDisabler.USER
+        )
+
+    async def test_migrate_v4_is_noop(self, hass: HomeAssistant):
+        """Already-v4 entries should pass through unchanged."""
+        entry = MockConfigEntry(
+            domain=DOMAIN, data=ENTRY_DATA, options=ENTRY_OPTIONS, version=4
         )
         entry.add_to_hass(hass)
 
@@ -231,7 +276,7 @@ class TestMigrateEntry:
 
         result = await async_migrate_entry(hass, entry)
         assert result is True
-        assert entry.version == 3
+        assert entry.version == 4
 
 
 # ---------------------------------------------------------------------------

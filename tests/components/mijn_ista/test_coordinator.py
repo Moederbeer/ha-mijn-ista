@@ -335,8 +335,10 @@ class TestCoordinatorUpdate:
             await coord._async_update_data()
 
     async def test_connection_error_raises_update_failed(
-        self, hass: HomeAssistant, mock_api, mock_entry
+        self, hass: HomeAssistant, mock_api, mock_entry, monkeypatch
     ):
+        # The login helper retries transient failures; keep the test fast.
+        monkeypatch.setattr("asyncio.sleep", AsyncMock())
         mock_api.get_user_values = AsyncMock(
             side_effect=MijnIstaConnectionError("timeout")
         )
@@ -367,3 +369,89 @@ class TestCoordinatorUpdate:
         # Should still return data, just with empty building averages
         assert "test-cuid-abc123" in result
         assert result["test-cuid-abc123"].building_averages == {}
+
+
+# ---------------------------------------------------------------------------
+# Login session handling (SSO cookie suppression + transient retry)
+# ---------------------------------------------------------------------------
+
+
+class TestLoginSession:
+    @pytest.fixture
+    def mock_api(self):
+        api = MagicMock()
+        api.authenticate = AsyncMock()
+        api.get_user_values = AsyncMock(return_value=MOCK_USER_VALUES)
+        api.get_month_values = AsyncMock(return_value=MOCK_MONTH_VALUES)
+        api.get_consumption_averages = AsyncMock(return_value=MOCK_AVG_VALUES)
+        api.get_consumption_values = AsyncMock(return_value={})
+        return api
+
+    @pytest.fixture
+    def mock_entry(self):
+        entry = MagicMock()
+        entry.data = {}
+        entry.options = {CONF_UPDATE_INTERVAL: 24}
+        entry.entry_id = "test-entry-id"
+        return entry
+
+    async def test_sso_cookies_cleared_before_login(
+        self, hass: HomeAssistant, mock_api, mock_entry
+    ):
+        """Keycloak SSO cookies suppress the login form; they must be dropped
+        before every login while the app-session cookies are kept."""
+        jar = {
+            ("login.ista.com", ""): {
+                "/realms/portal_nl": {"AUTH_SESSION_ID": {}},
+                "/": {"route": {}},
+            },
+            ("mijn.ista.nl", ""): {"/": {".AspNetCore.Cookies": {}}},
+        }
+        mock_api._session.cookie_jar._cookies = jar
+        coord = MijnIstaCoordinator(hass, mock_entry, mock_api)
+        await coord._async_update_data()
+        assert ("login.ista.com", "") not in jar
+        assert ("mijn.ista.nl", "") in jar
+        assert mock_api.authenticate.await_count == 1
+
+    async def test_login_retries_transient_connection_error(
+        self, hass: HomeAssistant, mock_api, mock_entry, monkeypatch
+    ):
+        sleeps: list = []
+
+        async def fake_sleep(delay):
+            sleeps.append(delay)
+
+        monkeypatch.setattr("asyncio.sleep", fake_sleep)
+        mock_api.authenticate = AsyncMock(
+            side_effect=[MijnIstaConnectionError("blip"), None]
+        )
+        coord = MijnIstaCoordinator(hass, mock_entry, mock_api)
+        result = await coord._async_update_data()
+        assert "test-cuid-abc123" in result
+        assert mock_api.authenticate.await_count == 2
+        assert sleeps == [5]
+
+    async def test_login_gives_up_after_retries(
+        self, hass: HomeAssistant, mock_api, mock_entry, monkeypatch
+    ):
+        monkeypatch.setattr("asyncio.sleep", AsyncMock())
+        mock_api.authenticate = AsyncMock(
+            side_effect=MijnIstaConnectionError("provider down")
+        )
+        coord = MijnIstaCoordinator(hass, mock_entry, mock_api)
+        with pytest.raises(UpdateFailed):
+            await coord._async_update_data()
+        assert mock_api.authenticate.await_count == 3
+
+    async def test_auth_error_is_not_retried(
+        self, hass: HomeAssistant, mock_api, mock_entry, monkeypatch
+    ):
+        sleep_mock = AsyncMock()
+        monkeypatch.setattr("asyncio.sleep", sleep_mock)
+        mock_api.authenticate = AsyncMock(side_effect=MijnIstaAuthError("bad creds"))
+        coord = MijnIstaCoordinator(hass, mock_entry, mock_api)
+        with pytest.raises(ConfigEntryAuthFailed):
+            await coord._async_update_data()
+        assert mock_api.authenticate.await_count == 1
+        assert sleep_mock.await_count == 0
