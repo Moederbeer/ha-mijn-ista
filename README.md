@@ -1,7 +1,7 @@
 # ista Nederland — mijn.ista.nl
 
 [![HACS](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
-[![GitHub release](https://img.shields.io/github/v/release/Moederbeer/ha-mijn-ista)](https://github.com/Moederbeer/ha-mijn-ista/releases)
+[![GitHub tag](https://img.shields.io/github/v/tag/Moederbeer/ha-mijn-ista)](https://github.com/Moederbeer/ha-mijn-ista/tags)
 [![License](https://img.shields.io/github/license/Moederbeer/ha-mijn-ista)](LICENSE)
 
 Home Assistant integration for [mijn.ista.nl](https://mijn.ista.nl) — the Dutch ista energy monitoring portal. Exposes your heating, hot/cold water, electricity, and gas consumption as sensors you can track, automate, and display on your dashboard.
@@ -66,7 +66,7 @@ All sensors are grouped under a single **ista NL** device per property in the Ho
 
 ### Option B — Manual
 
-1. Download the [latest release](https://github.com/Moederbeer/ha-mijn-ista/releases/latest).
+1. Download the [latest version](https://github.com/Moederbeer/ha-mijn-ista/tags) (use the "Source code (zip)" download for the newest tag).
 2. Copy the `custom_components/mijn_ista/` folder into your `<config>/custom_components/` directory.
 3. Restart Home Assistant.
 4. Go to **Settings → Devices & Services → Add Integration** and search for **ista Nederland**.
