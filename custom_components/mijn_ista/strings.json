@@ -42,11 +42,15 @@
   "services": {
     "import_history": {
       "name": "Import historic data",
-      "description": "Backfill ista's historic monthly consumption into Home Assistant history and re-run the import for months that were not recorded yet.",
+      "description": "Backfill ista's historic data into Home Assistant history: monthly totals, per-meter totals for past billing periods and period average temperatures. Months and periods that were already recorded are skipped.",
       "fields": {
         "config_entry_id": {
           "name": "Config entry",
-          "description": "The ista Nederland entry to re-import (default: all loaded entries)."
+          "description": "The ista Nederland entry to import for (default: all loaded entries)."
+        },
+        "force": {
+          "name": "Force re-import",
+          "description": "Re-import every month and billing period, even ones already recorded. Already-recorded items get a duplicate history row at the same timestamp (harmless). Default: off — only missing items are imported."
         }
       }
     }

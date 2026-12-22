@@ -28,18 +28,22 @@ Reads your consumption data from mijn.ista.nl and creates sensors in Home Assist
 
 | Sensor | What it shows |
 |---|---|
-| `{Service} Current` | Annual total for the current billing year |
-| `{Service} Previous` | Annual total for the previous billing year |
-| `{Service} Change` | Year-over-year change in % |
-| `{Service} Building Avg` | Average consumption across your building |
-| `{Service} {serial}` | Annual reading for one physical meter |
-| `{Service} Month` | Latest month's total (prior months in attributes) |
-| `{Service} Month Avg` | Latest month's building average |
-| `{Service} {serial} Month` | Latest month for one physical meter |
-| `Temperature` | Current billing period avg outdoor temperature (KNMI) |
-| `Temperature Previous` | Previous billing period avg outdoor temperature |
+| `{Service} current period` | Total for the current billing period |
+| `{Service} previous period` | Total for the previous billing period |
+| `{Service} change vs last period` | Change in % versus the previous period — *disabled by default* |
+| `{Service} building average` | Average consumption across your building — *disabled by default* |
+| `{Room} {serial}` | Current-period reading for one physical meter |
+| `{Service} month total` | Latest month's total (prior months in attributes) |
+| `{Service} month building average` | Latest month's building average — *disabled by default* |
+| `{Room} {serial} month` | Latest month for one physical meter |
+| `Period avg temperature` | Current billing period avg outdoor temperature (KNMI) — *disabled by default* |
+| `Previous period avg temperature` | Previous billing period avg outdoor temperature — *disabled by default* |
 
-All sensors are grouped under a single **ista NL** device per property in the Home Assistant device registry.
+All sensors are grouped under a single **ista \<username\>** device per property in the Home Assistant device registry, so multiple ista accounts stay distinct.
+
+Per-meter sensors are named after ista's own room field (`Position`), kept in its original language: `Keuken 224265292` instead of `Heating 224265292`. Meters without a room assignment (e.g. a whole-building hot-water meter) keep the service label. The serial stays in the name so two meters in one room remain distinguishable.
+
+Sensors marked *disabled by default* are off on new installations; enable the ones you want from **Settings → Devices & Services → your ista device → Entities**. Enabling a temperature sensor also triggers its historic backfill (see [Historic data import](#historic-data-import)).
 
 ---
 
@@ -81,8 +85,9 @@ Fill in the following fields when adding the integration:
 |---|---|
 | **Email** | Your mijn.ista.nl login e-mail address |
 | **Password** | Your mijn.ista.nl password |
-| **Language** | `English` or `Nederlands` — affects sensor names |
 | **Update interval** | How often to poll the API (1–24 hours, default 24 h) |
+
+Sensor names follow your Home Assistant language setting: service labels are translated client-side when the HA language is English, and kept in Dutch otherwise.
 
 > Credentials are validated against the live API before the entry is created.
 
@@ -92,15 +97,15 @@ The update interval can be changed later via **Settings → Devices & Services �
 
 ## Sensors in detail
 
-### Annual sensors
+### Period sensors
 
-The annual sensors show consumption for the current and previous billing year. The `Change` sensor is the relative difference in percent (positive = more consumption, negative = less).
+The period sensors show consumption for the current and previous billing period. The `change vs last period` sensor is the relative difference in percent (positive = more consumption, negative = less); it is disabled by default.
 
-Attributes on `{Service} Current` include the individual meter readings that make up the total.
+Attributes on `{Service} current period` include the individual meter readings that make up the total.
 
 ### Monthly sensors
 
-The `{Service} Month` sensor holds the most recent month's value. All prior months are available as attributes in the format:
+The `{Service} month total` sensor holds the most recent month's value. All prior months are available as attributes in the format:
 
 ```
 attributes:
@@ -121,13 +126,18 @@ Building average sensors show the average consumption for your entire building o
 
 ### Historic data import
 
-Every month ista reports for the `{Service} Month` and `Temperature` sensors is automatically backfilled into Home Assistant's history (recorder). Each month is recorded once, timestamped at the start of that month (UTC), so history graphs and long-term statistics fill in with months of data right after setup or an update.
+ista's historic data is backfilled into Home Assistant's history (recorder) automatically:
 
-- Import depth equals what ista exposes through its API (typically 20+ months); older months no longer exist on ista's side.
-- Restarts and reloads never duplicate rows — imported months are remembered in `.storage/mijn_ista_history_import`.
+- **Monthly totals** — every month ista reports for the `{Service} month total` and `Period avg temperature` sensors is recorded once, timestamped at the start of that month (UTC), so history graphs and long-term statistics fill in right after setup.
+- **Per-meter billing-period totals** — ista exposes room-level history only per *billing period* (the monthly per-room breakdown was dropped from their API). Each past billing period is recorded once for every per-meter sensor, timestamped at the period start with `period_start`/`period_end` attributes.
+
+The first refresh after setup uses ista's fast "quick" mode, which can omit older months; a full follow-up fetch runs about 15 seconds later and completes the backfill. Import depth equals what ista exposes through its API (typically 20+ months); older months no longer exist on ista's side.
+
+- Restarts and reloads never duplicate rows — imported months and periods are remembered in `.storage/mijn_ista_history_import`.
 - A month whose temperature is not yet finalized by KNMI is picked up on a later update, once the value becomes available.
+- Temperature sensors are disabled by default; their history is imported as soon as you enable them.
 
-To force a re-import (for example after purging history), use the service:
+The `import_history` service catches up on anything missing (new months, newly enabled sensors):
 
 ```yaml
 action: mijn_ista.import_history
@@ -136,7 +146,15 @@ action: mijn_ista.import_history
 #   config_entry_id: <entry-id>
 ```
 
-Already recorded months are written again at the same timestamps; duplicate rows at identical timestamps are harmless for graphs and statistics.
+With `force: true` it re-imports *everything* ista reports, even months and periods already recorded (for example after purging history):
+
+```yaml
+action: mijn_ista.import_history
+data:
+  force: true
+```
+
+Items written again by a forced import land at the same timestamps; duplicate rows at identical timestamps are harmless for graphs and statistics.
 
 ---
 
@@ -144,8 +162,8 @@ Already recorded months are written again at the same timestamps; duplicate rows
 
 - **Update frequency**: mijn.ista.nl data is updated every 3 days for smart meters, or monthly for traditional meters. Setting the poll interval shorter than 24 hours will not produce more up-to-date data.
 - **No cost sensors**: The NL portal API does not expose billing amounts in euros — only consumption units (GJ, kWh, m³, etc.).
-- **Dutch API**: Service names returned by the API are always in Dutch. When language is set to English, the integration translates them client-side (Verwarming → Heating, Warm water → Hot water, etc.). Unknown service names are passed through as-is.
-- **Single property**: If your account has multiple properties (Cuid), each creates its own ista NL device.
+- **Dutch API**: Service names returned by the API are always in Dutch. When language is set to English, the integration translates them client-side (Verwarming → Heating, Warm water → Hot water, etc.). Unknown service names are passed through as-is. Room names from ista's `Position` field are kept verbatim and not translated.
+- **Single property**: If your account has multiple properties (Cuid), each creates its own `ista <username>` device.
 - **German ista**: This integration is for the Dutch portal only. For the German ista portal, use the [ecotrend-ista](https://github.com/Ludy87/ecotrend-ista) integration.
 
 ---

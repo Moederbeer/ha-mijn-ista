@@ -42,11 +42,15 @@
   "services": {
     "import_history": {
       "name": "Historische data importeren",
-      "description": "Werkt eerdere maanden van ista achteraf in de HA-geschiedenis en voert de import opnieuw uit voor maanden die nog niet zijn vastgelegd.",
+      "description": "Werkt de historische data van ista achteraf in de HA-geschiedenis: maandtotalen, totalen per meter voor eerdere factuurperiodes en gemiddelde temperaturen per periode. Maanden en perioden die al zijn vastgelegd worden overgeslagen.",
       "fields": {
         "config_entry_id": {
           "name": "Configuratievermelding",
           "description": "De ista Nederland-vermelding waarbij moet worden geïmporteerd (standaard: alle geladen vermeldingen)."
+        },
+        "force": {
+          "name": "Forceer opnieuw importeren",
+          "description": "Importeer elke maand en factuurperiode opnieuw, ook al zijn deze al vastgelegd. Al vastgelegde items krijgen een dubbele history-rij op hetzelfde tijdstip (schadeloos voor grafieken en statistieken). Standaard: uit — alleen ontbrekende items worden geïmporteerd."
         }
       }
     }

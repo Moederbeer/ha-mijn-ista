@@ -7,5 +7,5 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/Moederbeer/ha-mijn-ista/issues",
   "requirements": ["mijn-ista-api==0.2.2"],
-  "version": "1.1.0"
+  "version": "1.2.0"
 }

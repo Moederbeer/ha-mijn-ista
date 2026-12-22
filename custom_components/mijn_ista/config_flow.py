@@ -71,7 +71,7 @@ async def _validate_credentials(
 class MijnIstaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for mijn.ista.nl."""
 
-    VERSION = 2
+    VERSION = 3
 
     @staticmethod
     @callback

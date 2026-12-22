@@ -45,9 +45,10 @@ class AnnualMeterSummary:
     end_value: float
     c_value: float
     dec_pos: int
+    position: str | None = None  # room name from ista ("Keuken", …), when given
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "meter_id": self.meter_id,
             "service_id": self.service_id,
             "serial_nr": self.serial_nr,
@@ -58,6 +59,9 @@ class AnnualMeterSummary:
             "end_value": self.end_value,
             "consumption": self.c_value,
         }
+        if self.position:
+            data["position"] = self.position
+        return data
 
 
 @dataclass
@@ -75,6 +79,21 @@ class AnnualSummary:
 
 
 @dataclass
+class PeriodConsumption:
+    """Per-meter totals for one billing period (from ConsumptionValues).
+
+    ista exposes room-level history only as totals per billing period —
+    the monthly DeviceConsumptions breakdown is gone from their API. This
+    is the data source for the per-meter sensor period backfill.
+    """
+
+    period_id: int  # BillingPeriods "y" (the year the period ends in)
+    start: str  # ISO period start, e.g. "2024-06-01T00:00:00"
+    end: str  # ISO period end
+    services: dict[int, list[AnnualMeterSummary]] = field(default_factory=dict)
+
+
+@dataclass
 class DeviceConsumption:
     """Consumption reading for one physical meter in one month."""
 
@@ -88,10 +107,11 @@ class DeviceConsumption:
     c_value: float
     ccd_value: float
     active: str
+    position: str | None = None  # room name from ista, when given
     main_device: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "meter_id": self.meter_id,
             "serial_nr": self.serial_nr,
             "art_nr": self.art_nr,
@@ -103,6 +123,9 @@ class DeviceConsumption:
             "active_since": self.active,
             "main_device": self.main_device,
         }
+        if self.position:
+            data["position"] = self.position
+        return data
 
 
 @dataclass
@@ -154,6 +177,7 @@ class CustomerData:
     building_averages: dict[int, float]  # service_id → NormalizedValue
     cur_period_temp: float | None  # avg outdoor temp for current billing period
     prev_period_temp: float | None  # avg outdoor temp for previous billing period
+    period_consumption: list[PeriodConsumption] = field(default_factory=list)
 
 
 # ── parsing helpers (pure functions, easy to unit-test) ─────────────────────
@@ -171,6 +195,7 @@ def _parse_annual_meter(m: dict[str, Any]) -> AnnualMeterSummary:
         end_value=m.get("EndValue", 0.0),
         c_value=m.get("CValue", 0.0),
         dec_pos=m.get("DecPos", 0),
+        position=m.get("Position"),
     )
 
 
@@ -186,6 +211,7 @@ def _parse_device_consumption(d: dict[str, Any]) -> DeviceConsumption:
         c_value=d.get("CValue", 0.0),
         ccd_value=d.get("CCDValue", 0.0),
         active=d.get("Active", ""),
+        position=d.get("Position"),
         main_device=d.get("MainDevice"),
     )
 
@@ -194,6 +220,7 @@ def _parse_customer(
     cus: dict[str, Any],
     month_data: dict[str, Any],
     avg_data: dict[str, Any],
+    period_data: list[tuple[dict[str, Any], dict[str, Any] | None]] | None = None,
 ) -> CustomerData:
     """Convert raw API dicts into a structured CustomerData object."""
     cur = cus.get("curConsumption", {})
@@ -263,6 +290,27 @@ def _parse_customer(
         sorted_periods[1].get("ta") or None if len(sorted_periods) > 1 else None
     )
 
+    # Per-meter totals per billing period. Periods whose fetch failed
+    # (None) or returned nothing usable are skipped.
+    period_consumption: list[PeriodConsumption] = []
+    for period, cv in period_data or []:
+        if not cv:
+            continue
+        services_by_id: dict[int, list[AnnualMeterSummary]] = {}
+        for sc in cv.get("ServicesComp", []):
+            sid = sc.get("Id")
+            meters = [_parse_annual_meter(m) for m in sc.get("CurMeters", [])]
+            if sid is not None and meters:
+                services_by_id[sid] = meters
+        period_consumption.append(
+            PeriodConsumption(
+                period_id=period.get("y", 0),
+                start=period.get("s", ""),
+                end=period.get("e", ""),
+                services=services_by_id,
+            )
+        )
+
     return CustomerData(
         cuid=cus["Cuid"],
         address=cus.get("Adress", ""),
@@ -276,7 +324,22 @@ def _parse_customer(
         building_averages=building_averages,
         cur_period_temp=cur_period_temp,
         prev_period_temp=prev_period_temp,
+        period_consumption=period_consumption,
     )
+
+
+# How many billing periods to fetch ConsumptionValues for (newest first).
+_PERIOD_FETCH_LIMIT = 5
+
+
+def _periods_to_fetch(periods: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the billing periods whose meter totals should be fetched.
+
+    Newest first, capped at ``_PERIOD_FETCH_LIMIT`` to keep API load low.
+    """
+    return sorted(periods, key=lambda p: p.get("y", 0), reverse=True)[
+        :_PERIOD_FETCH_LIMIT
+    ]
 
 
 # ── coordinator ─────────────────────────────────────────────────────────────
@@ -363,7 +426,23 @@ class MijnIstaCoordinator(DataUpdateCoordinator):
                     )
                     month_data = {}
 
-                result[cuid] = _parse_customer(cus, month_data, avg_data)
+                # Per-meter totals per billing period: ista exposes room-level
+                # history only per period (not per month). A failed period
+                # degrades gracefully — its meters simply keep no history.
+                period_data: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+                for p in _periods_to_fetch(periods):
+                    try:
+                        cv = await self.api.get_consumption_values(cuid, p)
+                    except MijnIstaConnectionError:
+                        _LOGGER.warning(
+                            "mijn.ista.nl: consumption values unavailable for %s period %s",
+                            cuid,
+                            p.get("y"),
+                        )
+                        cv = None
+                    period_data.append((p, cv))
+
+                result[cuid] = _parse_customer(cus, month_data, avg_data, period_data)
                 _LOGGER.debug(
                     "mijn.ista.nl: loaded %d monthly entries for %s",
                     len(result[cuid].monthly),

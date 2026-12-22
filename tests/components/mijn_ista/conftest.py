@@ -53,6 +53,7 @@ MOCK_USER_VALUES: dict = {
                                 "serviceId": 1,
                                 "MeterNr": 12345,
                                 "ArtNr": 0,
+                                "Position": "Keuken",
                                 "BsDate": "2024-01-01T00:00:00",
                                 "BeginValue": 0.0,
                                 "EsDate": "2024-12-31T00:00:00",
@@ -67,6 +68,7 @@ MOCK_USER_VALUES: dict = {
                                 "serviceId": 1,
                                 "MeterNr": 12345,
                                 "ArtNr": 0,
+                                "Position": "Keuken",
                                 "BsDate": "2023-01-01T00:00:00",
                                 "BeginValue": 0.0,
                                 "EsDate": "2023-12-31T00:00:00",
@@ -193,6 +195,52 @@ MOCK_AVG_VALUES: dict = {
     "Averages": [
         {"BillingServiceId": 1, "NormalizedValue": 46.0},
         {"BillingServiceId": 2, "NormalizedValue": 19.5},
+    ],
+}
+
+# One billing period of per-meter totals, as returned by
+# /api/Values/ConsumptionValues. ista exposes room-level history only per
+# period; this is the data source for the per-meter period backfill. The
+# service-2 (hot water) building meter has no Position, like the real API.
+MOCK_CONSUMPTION_VALUES: dict = {
+    "JWT": "refreshed-jwt-token",
+    "CurStart": "2024-01-01T00:00:00",
+    "CurEnd": "2024-12-31T00:00:00",
+    "ServicesComp": [
+        {
+            "Id": 1,
+            "TotalNow": 42.5,
+            "CurMeters": [
+                {
+                    "MeterId": 101,
+                    "serviceId": 1,
+                    "MeterNr": 12345,
+                    "ArtNr": 0,
+                    "Position": "Keuken",
+                    "BeginValue": 0.0,
+                    "EndValue": 42.5,
+                    "CValue": 42.5,
+                    "DecPos": 1,
+                }
+            ],
+        },
+        {
+            "Id": 2,
+            "TotalNow": 18.0,
+            "CurMeters": [
+                {
+                    "MeterId": 201,
+                    "serviceId": 2,
+                    "MeterNr": 67890,
+                    "ArtNr": 0,
+                    "Position": None,
+                    "BeginValue": 0.0,
+                    "EndValue": 18.0,
+                    "CValue": 18.0,
+                    "DecPos": 1,
+                }
+            ],
+        },
     ],
 }
 

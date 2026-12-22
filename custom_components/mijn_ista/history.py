@@ -15,6 +15,11 @@ and reloads never duplicate rows. Months that appear later — ista
 publishes a new month, or KNMI finalises a temperature value — are picked
 up on the next coordinator update; only keys that were not imported yet
 are fired.
+
+Per-meter totals for past *billing periods* are imported the same way by
+``async_import_missing_periods``; ista exposes room-level history only per
+period (never per month). Their marker keys carry a ``period-`` prefix so
+they can never collide with month keys in the same per-sensor marker list.
 """
 
 from __future__ import annotations
@@ -136,6 +141,87 @@ async def async_import_missing_months(
     await store.async_save(data)
     _LOGGER.info(
         "Imported %d historic month(s) into %s: %s",
+        len(todo),
+        entity_id,
+        ", ".join(sorted(todo)),
+    )
+    return len(todo)
+
+
+PERIOD_KEY_PREFIX: Final = "period-"
+
+
+def period_key(start_iso: str) -> str:
+    """Return the marker key for a billing period (namespaced)."""
+    return f"{PERIOD_KEY_PREFIX}{start_iso[:10]}"
+
+
+def _parse_period_ts(iso: str) -> datetime:
+    """Parse an API ISO timestamp to a UTC-aware datetime."""
+    dt = datetime.fromisoformat(iso)
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+async def async_import_missing_periods(
+    hass: HomeAssistant,
+    entry_id: str,
+    *,
+    entity_id: str | None,
+    unique_id: str,
+    points: list[tuple[str, str, Any]],
+) -> int:
+    """Import billing-period meter totals the recorder has not seen yet.
+
+    ``points`` is a list of ``(start_iso, end_iso, value)`` triples — one
+    per billing period ista reports for a meter. Each un-imported point is
+    fired as a past-dated state at the period's start; marker keys carry a
+    ``period-`` prefix so they can never collide with month keys in the
+    same per-sensor marker list. Returns the number of periods imported.
+    Does nothing when the recorder is not loaded or no entity_id is known.
+    """
+    if not entity_id:
+        return 0
+    if "recorder" not in hass.config.components:
+        # Without a recorder there is nowhere to backfill history into;
+        # leave the marker untouched so a later run can still import.
+        _LOGGER.debug("Recorder not loaded — skipping period import for %s", entity_id)
+        return 0
+
+    store, data = await _async_get_store(hass)
+    entry_marker: dict[str, list[str]] = data.setdefault(entry_id, {})
+    imported = set(entry_marker.get(unique_id, []))
+
+    # Collapse duplicate period keys (last value wins), drop imported ones.
+    todo: dict[str, tuple[str, str, Any]] = {}
+    for start_iso, end_iso, value in points:
+        if not start_iso:
+            continue
+        key = period_key(start_iso)
+        if key not in imported:
+            todo[key] = (start_iso, end_iso, value)
+    if not todo:
+        return 0
+
+    for key in sorted(todo):  # oldest first (ISO dates sort chronologically)
+        start_iso, end_iso, value = todo[key]
+        ts = _parse_period_ts(start_iso)
+        state = State(
+            entity_id,
+            str(value),
+            {"period_start": start_iso[:10], "period_end": (end_iso or "")[:10]},
+            last_changed=ts,
+            last_updated=ts,
+            context=Context(),
+        )
+        hass.bus.async_fire(
+            EVENT_STATE_CHANGED,
+            {"entity_id": entity_id, "old_state": None, "new_state": state},
+        )
+
+    entry_marker[unique_id] = sorted({*imported, *todo})
+    await store.async_save(data)
+    _LOGGER.info(
+        "Imported %d historic billing period(s) into %s: %s",
         len(todo),
         entity_id,
         ", ".join(sorted(todo)),

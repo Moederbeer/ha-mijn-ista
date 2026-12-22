@@ -14,6 +14,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
+    CONF_USERNAME,
     PERCENTAGE,
     UnitOfEnergy,
     UnitOfTemperature,
@@ -29,7 +30,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, MANUFACTURER, SERVICE_NAME_TRANSLATIONS
 from .coordinator import CustomerData, MijnIstaCoordinator, MonthEntry
-from .history import async_import_missing_months
+from .history import async_import_missing_months, async_import_missing_periods
 
 PARALLEL_UPDATES = 0
 
@@ -50,6 +51,42 @@ _DEVICE_CLASS_MAP: dict[str, SensorDeviceClass | None] = {
     "m3": SensorDeviceClass.WATER,
     "m³": SensorDeviceClass.WATER,
 }
+
+
+# Service description (lowercased, trimmed) → icon for that service's sensors.
+# Applied to every sensor of the service; temperature sensors keep their
+# device-class icon.
+_SERVICE_ICONS: dict[str, str] = {
+    "verwarming": "mdi:radiator",
+    "heating": "mdi:radiator",
+    "warm water": "mdi:water-boiler",
+    "hot water": "mdi:water-boiler",
+    "koud water": "mdi:water",
+    "cold water": "mdi:water",
+    "elektriciteit": "mdi:flash",
+    "electricity": "mdi:flash",
+    "gas": "mdi:flame",
+}
+
+
+def _service_icon(description: str | None) -> str | None:
+    """Return the icon for a service description, or None when unknown."""
+    if not description:
+        return None
+    return _SERVICE_ICONS.get(description.strip().lower())
+
+
+def _meter_name(position: str | None, serial_nr: int, label: str) -> str:
+    """Room-first name for a per-meter sensor.
+
+    ista returns the room ("Position") with each meter reading; when it is
+    absent (e.g. the whole-building hot-water meter) fall back to the
+    service label. The serial stays in the name so two meters in one room
+    remain distinguishable.
+    """
+    if position:
+        return f"{position} {serial_nr}"
+    return f"{label} {serial_nr}"
 
 
 def _translate_service(description: str, ha_language: str) -> str:
@@ -109,6 +146,12 @@ class MijnIstaSensor(CoordinatorEntity, SensorEntity):
         last_reset_fn: Callable[[CustomerData], datetime | None] | None = None,
         entry_id: str | None = None,
         history_fn: Callable[[CustomerData], list[tuple[int, int, Any]]] | None = None,
+        period_history_fn: (
+            Callable[[CustomerData], list[tuple[str, str, Any]]] | None
+        ) = None,
+        icon: str | None = None,
+        device_name: str | None = None,
+        enabled_by_default: bool = True,
     ) -> None:
         super().__init__(coordinator)
         self._cuid = cuid
@@ -116,21 +159,29 @@ class MijnIstaSensor(CoordinatorEntity, SensorEntity):
         self._attrs_fn = attrs_fn
         self._last_reset_fn = last_reset_fn
         # Historic data import: when set, (year, month, value) triples for
-        # past months are backfilled into the recorder (see history.py).
+        # past months are backfilled into the recorder (see history.py);
+        # period_history_fn carries (start, end, value) billing-period
+        # points for per-meter sensors.
         self._history_entry_id = entry_id
         self._history_fn = history_fn
+        self._period_history_fn = period_history_fn
         self._history_pending = False
+        self._device_name = device_name
         self._attr_unique_id = f"{DOMAIN}_{cuid}_{unique_id_suffix}"
         self._attr_name = name
         self._attr_native_unit_of_measurement = unit
         self._attr_device_class = device_class
         self._attr_state_class = state_class
+        if icon:
+            self._attr_icon = icon
+        if not enabled_by_default:
+            self._attr_entity_registry_enabled_default = False
 
     @property
     def device_info(self) -> DeviceInfo:
         return DeviceInfo(
             identifiers={(DOMAIN, self._cuid)},
-            name=f"ista NL {self._cuid[:8]}",
+            name=self._device_name or f"ista NL {self._cuid[:8]}",
             manufacturer=MANUFACTURER,
             model="mijn.ista.nl",
             entry_type=DeviceEntryType.SERVICE,
@@ -178,10 +229,17 @@ class MijnIstaSensor(CoordinatorEntity, SensorEntity):
 
     # ── historic data import ────────────────────────────────────────────────
 
+    @property
+    def _has_history_source(self) -> bool:
+        """True when this sensor can backfill anything into the recorder."""
+        return self._history_entry_id is not None and (
+            self._history_fn is not None or self._period_history_fn is not None
+        )
+
     async def async_added_to_hass(self) -> None:
-        """Register with the coordinator and backfill historic months."""
+        """Register with the coordinator and backfill historic data."""
         await super().async_added_to_hass()
-        if self._history_fn is not None and self._history_entry_id is not None:
+        if self._has_history_source:
             await self._async_sync_history()
 
     def _handle_coordinator_update(self) -> None:
@@ -192,11 +250,7 @@ class MijnIstaSensor(CoordinatorEntity, SensorEntity):
         both are picked up here so every reported month ends up recorded.
         """
         super()._handle_coordinator_update()
-        if (
-            self._history_fn is not None
-            and self._history_entry_id is not None
-            and not self._history_pending
-        ):
+        if self._has_history_source and not self._history_pending:
             self._history_pending = True
             self.hass.async_create_task(self._async_sync_history_guarded())
 
@@ -208,27 +262,40 @@ class MijnIstaSensor(CoordinatorEntity, SensorEntity):
             self._history_pending = False
 
     async def _async_sync_history(self) -> None:
-        """Import any months ista reports that the recorder has not seen."""
+        """Import anything ista reports that the recorder has not seen yet."""
         if (
             not self.coordinator.data
-            or self._history_fn is None
             or self._history_entry_id is None
+            or (self._history_fn is None and self._period_history_fn is None)
         ):
             return
         customer = self.coordinator.data.get(self._cuid)
         if customer is None:
             return
-        try:
-            months = self._history_fn(customer)
-        except (KeyError, IndexError, TypeError, AttributeError):
-            return
-        await async_import_missing_months(
-            self.hass,
-            self._history_entry_id,
-            entity_id=self.entity_id,
-            unique_id=self._attr_unique_id,
-            months=months,
-        )
+        if self._history_fn is not None:
+            try:
+                months = self._history_fn(customer)
+            except (KeyError, IndexError, TypeError, AttributeError):
+                months = []
+            await async_import_missing_months(
+                self.hass,
+                self._history_entry_id,
+                entity_id=self.entity_id,
+                unique_id=self._attr_unique_id,
+                months=months,
+            )
+        if self._period_history_fn is not None:
+            try:
+                points = self._period_history_fn(customer)
+            except (KeyError, IndexError, TypeError, AttributeError):
+                points = []
+            await async_import_missing_periods(
+                self.hass,
+                self._history_entry_id,
+                entity_id=self.entity_id,
+                unique_id=self._attr_unique_id,
+                points=points,
+            )
 
 
 # ── sensor factory ──────────────────────────────────────────────────────────
@@ -239,11 +306,15 @@ def _build_sensors(
     cuid: str,
     customer: CustomerData,
     entry_id: str | None = None,
+    username: str | None = None,
 ) -> list[MijnIstaSensor]:
     """Build the complete sensor list for one property (Cuid)."""
     sensors: list[MijnIstaSensor] = []
     svc_by_id = {s.id: s for s in customer.services}
     ha_lang = coordinator.hass.config.language
+    # The device is named after the ista account so a second account can be
+    # added without ambiguity ("ista <username>").
+    device_name = f"ista {username}" if username else None
 
     # ── annual sensors (per service) ────────────────────────────────────────
     for sid, annual in customer.annual.items():
@@ -253,17 +324,19 @@ def _build_sensors(
         label = (
             _translate_service(svc.description, ha_lang) if svc else f"Service {sid}"
         )
+        icon = _service_icon(svc.description if svc else None)
 
-        # Current-year total
+        # Current-period total
         sensors.append(
             MijnIstaSensor(
                 coordinator,
                 cuid,
                 f"svc{sid}_annual_current",
-                f"{label} Current",
+                f"{label} current period",
                 unit,
                 dc,
                 SensorStateClass.TOTAL,
+                icon=icon,
                 value_fn=lambda c, s=sid: (
                     c.annual[s].total_now if s in c.annual else None
                 ),
@@ -288,16 +361,17 @@ def _build_sensors(
             )
         )
 
-        # Previous-year total
+        # Previous-period total
         sensors.append(
             MijnIstaSensor(
                 coordinator,
                 cuid,
                 f"svc{sid}_annual_previous",
-                f"{label} Previous",
+                f"{label} previous period",
                 unit,
                 dc,
                 SensorStateClass.TOTAL,
+                icon=icon,
                 value_fn=lambda c, s=sid: (
                     c.annual[s].total_previous if s in c.annual else None
                 ),
@@ -317,48 +391,63 @@ def _build_sensors(
             )
         )
 
-        # Year-over-year change %
+        # Period-over-period change %
         sensors.append(
             MijnIstaSensor(
                 coordinator,
                 cuid,
                 f"svc{sid}_annual_diff_pct",
-                f"{label} Change",
+                f"{label} change vs last period",
                 PERCENTAGE,
                 None,
                 SensorStateClass.MEASUREMENT,
+                icon=icon,
+                enabled_by_default=False,
                 value_fn=lambda c, s=sid: (
                     c.annual[s].diff_pct if s in c.annual else None
                 ),
             )
         )
 
-        # Annual building average (from ConsumptionAverages)
+        # Period building average (from ConsumptionAverages)
         if sid in customer.building_averages:
             sensors.append(
                 MijnIstaSensor(
                     coordinator,
                     cuid,
                     f"svc{sid}_building_avg_annual",
-                    f"{label} Building Avg",
+                    f"{label} building average",
                     unit,
                     dc,
                     _avg_state_class(dc),
+                    icon=icon,
+                    enabled_by_default=False,
                     value_fn=lambda c, s=sid: c.building_averages.get(s),
                 )
             )
 
-        # Per-meter annual sensors (current year)
+        # Per-meter sensors (current period), named after ista's room field.
+        # Historic totals per billing period are backfilled via
+        # period_history_fn — ista exposes room-level history only per
+        # period, never per month.
         for meter in annual.cur_meters:
             sensors.append(
                 MijnIstaSensor(
                     coordinator,
                     cuid,
                     f"svc{sid}_dev{meter.meter_id}_annual",
-                    f"{label} {meter.serial_nr}",
+                    _meter_name(meter.position, meter.serial_nr, label),
                     unit,
                     dc,
                     SensorStateClass.TOTAL,
+                    icon=icon,
+                    entry_id=entry_id,
+                    period_history_fn=lambda c, s=sid, mid=meter.meter_id: [
+                        (pc.start, pc.end, m.c_value)
+                        for pc in c.period_consumption
+                        for m in pc.services.get(s, [])
+                        if m.meter_id == mid
+                    ],
                     value_fn=lambda c, s=sid, mid=meter.meter_id: (
                         next(
                             (
@@ -416,6 +505,7 @@ def _build_sensors(
         label = (
             _translate_service(svc.description, ha_lang) if svc else f"Service {sid}"
         )
+        icon = _service_icon(svc.description if svc else None)
 
         # Monthly total (most recent month with data, prior months in attributes)
         sensors.append(
@@ -423,10 +513,11 @@ def _build_sensors(
                 coordinator,
                 cuid,
                 f"svc{sid}_month_latest",
-                f"{label} Month",
+                f"{label} month total",
                 unit,
                 dc,
                 SensorStateClass.TOTAL,
+                icon=icon,
                 value_fn=lambda c, s=sid: (
                     me.services[s].total_consumption
                     if (me := _find_month(c.monthly, s)) is not None
@@ -475,10 +566,12 @@ def _build_sensors(
                 coordinator,
                 cuid,
                 f"svc{sid}_month_building_avg",
-                f"{label} Month Avg",
+                f"{label} month building average",
                 unit,
                 dc,
                 _avg_state_class(dc),
+                icon=icon,
+                enabled_by_default=False,
                 value_fn=lambda c, s=sid: (
                     me.services[s].building_average
                     if (me := _find_month(c.monthly, s)) is not None
@@ -499,10 +592,11 @@ def _build_sensors(
                     coordinator,
                     cuid,
                     f"svc{sid}_dev{dev.meter_id}_month",
-                    f"{label} {dev.serial_nr} Month",
+                    f"{_meter_name(dev.position, dev.serial_nr, label)} month",
                     unit,
                     dc,
                     SensorStateClass.TOTAL,
+                    icon=icon,
                     value_fn=lambda c, s=sid, did=dev.meter_id: (
                         next(
                             (
@@ -541,10 +635,11 @@ def _build_sensors(
             coordinator,
             cuid,
             "avg_temp_current_period",
-            "Temperature",
+            "Period avg temperature",
             UnitOfTemperature.CELSIUS,
             SensorDeviceClass.TEMPERATURE,
             SensorStateClass.MEASUREMENT,
+            enabled_by_default=False,
             value_fn=lambda c: c.cur_period_temp,
             attrs_fn=lambda c: {
                 "monthly_history": [
@@ -566,13 +661,18 @@ def _build_sensors(
             coordinator,
             cuid,
             "avg_temp_previous_period",
-            "Temperature Previous",
+            "Previous period avg temperature",
             UnitOfTemperature.CELSIUS,
             SensorDeviceClass.TEMPERATURE,
             SensorStateClass.MEASUREMENT,
+            enabled_by_default=False,
             value_fn=lambda c: c.prev_period_temp,
         )
     )
+
+    if device_name:
+        for s in sensors:
+            s._device_name = device_name
 
     return sensors
 
@@ -589,10 +689,15 @@ async def async_setup_entry(
     coordinator: MijnIstaCoordinator = config_entry.runtime_data
 
     entities: list[MijnIstaSensor] = []
+    username = config_entry.data.get(CONF_USERNAME) if config_entry.data else None
     if coordinator.data:
         for cuid, customer in coordinator.data.items():
             built = _build_sensors(
-                coordinator, cuid, customer, entry_id=config_entry.entry_id
+                coordinator,
+                cuid,
+                customer,
+                entry_id=config_entry.entry_id,
+                username=username,
             )
             _LOGGER.debug("Registering %d sensors for cuid=%s", len(built), cuid)
             entities.extend(built)

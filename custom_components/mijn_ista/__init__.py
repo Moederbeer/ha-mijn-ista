@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 # Imported after homeassistant on purpose: HA's package init replaces
@@ -10,8 +11,10 @@ import logging
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.helpers import entity_registry
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from homeassistant.helpers.entity_registry import RegistryEntryDisabler
 from homeassistant.helpers.selector import selector
 from mijn_ista_api import MijnIstaAPI
 
@@ -30,20 +33,30 @@ IMPORT_HISTORY_SCHEMA = vol.Schema(
         vol.Optional("config_entry_id"): selector(
             {"config_entry": {"integration": DOMAIN}}
         ),
+        vol.Optional("force", default=False): vol.Boolean,
     }
 )
 
+# The first coordinator refresh uses ista's "quick" mode for speed; this
+# follow-up full fetch (non-quick) completes the historic backfill with
+# months quick mode omits. Only items the recorder has not seen yet are
+# imported, so the extra fetch never duplicates history.
+_FULL_FETCH_DELAY = 15
+
 
 async def _async_handle_import_history(call: ServiceCall) -> None:
-    """Force a historic re-import: clear the marker, then refresh.
+    """Catch up on historic data; with ``force``, re-import everything.
 
-    Clearing the marker makes every month sensor fire all months ista
-    reports again on its next update. Already-recorded months get a
-    duplicate row at the same timestamp, which is harmless for history
-    charts and statistics.
+    Without ``force`` the import markers are kept: only months and billing
+    periods the recorder has not seen yet are imported on the next update
+    (e.g. months a quick first fetch missed). With ``force`` the markers
+    are cleared first, so every month and period ista reports fires again;
+    already-recorded items get a duplicate row at the same timestamp,
+    which is harmless for history charts and statistics.
     """
     hass = call.hass
     target_id = call.data.get("config_entry_id")
+    force = bool(call.data.get("force"))
     entries = [
         entry
         for entry in hass.config_entries.async_entries(DOMAIN)
@@ -58,9 +71,27 @@ async def _async_handle_import_history(call: ServiceCall) -> None:
         )
         return
     for entry in entries:
-        await async_clear_imported(hass, entry.entry_id)
+        if force:
+            await async_clear_imported(hass, entry.entry_id)
         if entry.runtime_data is not None:
             await entry.runtime_data.async_request_refresh()
+
+
+async def _async_full_fetch_after_delay(
+    hass: HomeAssistant, entry: MijnIstaConfigEntry, coordinator: MijnIstaCoordinator
+) -> None:
+    """Run one full (non-quick) refresh shortly after setup.
+
+    The first refresh is "quick" for speed; ista's quick mode omits older
+    months, which would leave gaps in the historic backfill until the user
+    calls import_history. This follow-up fetch fills those gaps; the
+    marker-based import makes it duplicate-free.
+    """
+    await asyncio.sleep(_FULL_FETCH_DELAY)
+    if entry.state is not ConfigEntryState.LOADED:
+        return
+    _LOGGER.debug("Running delayed full fetch to complete historic backfill")
+    await coordinator.async_request_refresh()
 
 
 async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
@@ -68,7 +99,19 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
 
     v1 → v2: drop the stored ``language`` field (language is now derived from
     ``hass.config.language`` at runtime, not stored per-entry).
+    v2 → v3: clear user-friendly-name overrides so entities pick up the new
+    readable default names (service sensors were renamed; per-meter sensors
+    are now named after ista's room field), and re-enable entities that the
+    integration had disabled so the new disabled-by-default set applies. The
+    user's own enable/disable choices are preserved.
     """
+    if config_entry.version > 3:
+        _LOGGER.error(
+            "mijn_ista config entry version %s is newer than supported (3)",
+            config_entry.version,
+        )
+        return False
+
     if config_entry.version < 2:
         _LOGGER.debug("Migrating mijn_ista config entry to version 2")
         hass.config_entries.async_update_entry(
@@ -76,6 +119,22 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
             data={k: v for k, v in config_entry.data.items() if k != "language"},
             version=2,
         )
+
+    if config_entry.version < 3:
+        _LOGGER.debug("Migrating mijn_ista config entry to version 3")
+        registry = entity_registry.async_get(hass)
+        for ent in list(registry.entities.values()):
+            if ent.config_entry_id != config_entry.entry_id:
+                continue
+            updates: dict = {}
+            if ent.name:
+                updates["name"] = None
+            if ent.disabled_by == RegistryEntryDisabler.INTEGRATION:
+                updates["disabled_by"] = None
+            if updates:
+                registry.async_update_entity(ent.entity_id, **updates)
+        hass.config_entries.async_update_entry(config_entry, version=3)
+
     return True
 
 
@@ -104,6 +163,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: MijnIstaConfigEntry) -> 
             _async_handle_import_history,
             schema=IMPORT_HISTORY_SCHEMA,
         )
+
+    # Complete the historic backfill with one full fetch shortly after setup.
+    task = hass.async_create_background_task(
+        _async_full_fetch_after_delay(hass, entry, coordinator),
+        name="mijn_ista_full_fetch",
+    )
+
+    @callback
+    def _cancel_full_fetch() -> None:
+        """Cancel the delayed full-fetch task when the entry unloads."""
+        task.cancel()
+
+    entry.async_on_unload(_cancel_full_fetch)
 
     return True
 

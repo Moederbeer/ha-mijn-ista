@@ -27,7 +27,12 @@ from custom_components.mijn_ista.coordinator import (
     _parse_device_consumption,
 )
 
-from .conftest import MOCK_AVG_VALUES, MOCK_MONTH_VALUES, MOCK_USER_VALUES
+from .conftest import (
+    MOCK_AVG_VALUES,
+    MOCK_CONSUMPTION_VALUES,
+    MOCK_MONTH_VALUES,
+    MOCK_USER_VALUES,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +283,7 @@ class TestCoordinatorUpdate:
         api.get_user_values = AsyncMock(return_value=MOCK_USER_VALUES)
         api.get_month_values = AsyncMock(return_value=MOCK_MONTH_VALUES)
         api.get_consumption_averages = AsyncMock(return_value=MOCK_AVG_VALUES)
+        api.get_consumption_values = AsyncMock(return_value={})
         return api
 
     @pytest.fixture
@@ -287,6 +293,28 @@ class TestCoordinatorUpdate:
         entry.options = {CONF_UPDATE_INTERVAL: 24}
         entry.entry_id = "test-entry-id"
         return entry
+
+    async def test_period_consumption_parsed(
+        self, hass: HomeAssistant, mock_api, mock_entry
+    ):
+        """ConsumptionValues per billing period feed customer.period_consumption."""
+        mock_api.get_consumption_values = AsyncMock(
+            return_value=MOCK_CONSUMPTION_VALUES
+        )
+        coord = MijnIstaCoordinator(hass, mock_entry, mock_api)
+        result = await coord._async_update_data()
+        customer = result["test-cuid-abc123"]
+        # Both mocked BillingPeriods (2023, 2024) are fetched.
+        assert len(customer.period_consumption) == 2
+        pc_2024 = next(
+            p for p in customer.period_consumption if p.start.startswith("2024")
+        )
+        meters = pc_2024.services[1]
+        assert meters[0].serial_nr == 12345
+        assert meters[0].position == "Keuken"
+        assert meters[0].c_value == 42.5
+        # The service-2 building meter has no Position.
+        assert pc_2024.services[2][0].position is None
 
     async def test_successful_update_returns_customer_data(
         self, hass: HomeAssistant, mock_api, mock_entry

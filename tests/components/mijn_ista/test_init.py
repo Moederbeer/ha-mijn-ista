@@ -27,6 +27,7 @@ def _make_mock_coordinator(hass):
     coord = MagicMock()
     coord.async_config_entry_first_refresh = AsyncMock()
     coord.async_unload = AsyncMock(return_value=True)
+    coord.async_request_refresh = AsyncMock()
     coord.data = {"test-cuid": MagicMock()}
     coord.hass = hass
     return coord
@@ -175,12 +176,54 @@ class TestMigrateEntry:
 
         assert result is True
         assert "language" not in entry.data
-        assert entry.version == 2
+        # v1 chains through v2 to the current version 3.
+        assert entry.version == 3
 
-    async def test_migrate_v2_is_noop(self, hass: HomeAssistant):
-        """Already-v2 entries should pass through unchanged."""
+    async def test_migrate_v2_clears_names_and_reenables(self, hass: HomeAssistant):
+        """v2→v3 clears friendly-name overrides and re-enables entities that
+        the integration disabled; the user's own choices are preserved."""
+        from homeassistant.helpers import entity_registry as er
+        from homeassistant.helpers.entity_registry import RegistryEntryDisabler
+
         entry = MockConfigEntry(
             domain=DOMAIN, data=ENTRY_DATA, options=ENTRY_OPTIONS, version=2
+        )
+        entry.add_to_hass(hass)
+        reg = er.async_get(hass)
+        renamed = reg.async_get_or_create(
+            "sensor", DOMAIN, "u-renamed", config_entry=entry
+        )
+        reg.async_update_entity(renamed.entity_id, name="Old Custom Name")
+        int_disabled = reg.async_get_or_create(
+            "sensor", DOMAIN, "u-int-disabled", config_entry=entry
+        )
+        reg.async_update_entity(
+            int_disabled.entity_id, disabled_by=RegistryEntryDisabler.INTEGRATION
+        )
+        user_disabled = reg.async_get_or_create(
+            "sensor", DOMAIN, "u-user-disabled", config_entry=entry
+        )
+        reg.async_update_entity(
+            user_disabled.entity_id, disabled_by=RegistryEntryDisabler.USER
+        )
+
+        from custom_components.mijn_ista import async_migrate_entry
+
+        result = await async_migrate_entry(hass, entry)
+
+        assert result is True
+        assert entry.version == 3
+        assert reg.async_get(renamed.entity_id).name is None
+        assert reg.async_get(int_disabled.entity_id).disabled_by is None
+        assert (
+            reg.async_get(user_disabled.entity_id).disabled_by
+            == RegistryEntryDisabler.USER
+        )
+
+    async def test_migrate_v3_is_noop(self, hass: HomeAssistant):
+        """Already-v3 entries should pass through unchanged."""
+        entry = MockConfigEntry(
+            domain=DOMAIN, data=ENTRY_DATA, options=ENTRY_OPTIONS, version=3
         )
         entry.add_to_hass(hass)
 
@@ -188,7 +231,7 @@ class TestMigrateEntry:
 
         result = await async_migrate_entry(hass, entry)
         assert result is True
-        assert entry.version == 2
+        assert entry.version == 3
 
 
 # ---------------------------------------------------------------------------
