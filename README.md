@@ -1,8 +1,8 @@
 # ista Nederland — mijn.ista.nl
 
 [![HACS](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
-[![GitHub release](https://img.shields.io/github/v/release/aalaei/ha-mijn-ista)](https://github.com/aalaei/ha-mijn-ista/releases)
-[![License](https://img.shields.io/github/license/aalaei/ha-mijn-ista)](LICENSE)
+[![GitHub release](https://img.shields.io/github/v/release/Moederbeer/ha-mijn-ista)](https://github.com/Moederbeer/ha-mijn-ista/releases)
+[![License](https://img.shields.io/github/license/Moederbeer/ha-mijn-ista)](LICENSE)
 
 Home Assistant integration for [mijn.ista.nl](https://mijn.ista.nl) — the Dutch ista energy monitoring portal. Exposes your heating, hot/cold water, electricity, and gas consumption as sensors you can track, automate, and display on your dashboard.
 
@@ -12,7 +12,7 @@ Home Assistant integration for [mijn.ista.nl](https://mijn.ista.nl) — the Dutc
 
 **Step 1 — Add this repository to HACS:**
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=aalaei&repository=ha-mijn-ista&category=integration)
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Moederbeer&repository=ha-mijn-ista&category=integration)
 
 **Step 2 — Set up the integration:**
 
@@ -57,7 +57,7 @@ All sensors are grouped under a single **ista NL** device per property in the Ho
 
 1. Click the **Add repository** button above, or go to **HACS → Integrations → ⋮ → Custom repositories** and add:
    ```
-   https://github.com/aalaei/ha-mijn-ista
+   https://github.com/Moederbeer/ha-mijn-ista
    ```
    with category **Integration**.
 2. Search for **ista Nederland (mijn.ista.nl)** in HACS and install it.
@@ -66,7 +66,7 @@ All sensors are grouped under a single **ista NL** device per property in the Ho
 
 ### Option B — Manual
 
-1. Download the [latest release](https://github.com/aalaei/ha-mijn-ista/releases/latest).
+1. Download the [latest release](https://github.com/Moederbeer/ha-mijn-ista/releases/latest).
 2. Copy the `custom_components/mijn_ista/` folder into your `<config>/custom_components/` directory.
 3. Restart Home Assistant.
 4. Go to **Settings → Devices & Services → Add Integration** and search for **ista Nederland**.
@@ -173,7 +173,7 @@ logger:
 
 ## Contributing
 
-Bug reports and pull requests are welcome at [github.com/aalaei/ha-mijn-ista](https://github.com/aalaei/ha-mijn-ista/issues).
+Bug reports and pull requests are welcome at [github.com/Moederbeer/ha-mijn-ista](https://github.com/Moederbeer/ha-mijn-ista/issues).
 
 Before submitting a PR, run:
 
