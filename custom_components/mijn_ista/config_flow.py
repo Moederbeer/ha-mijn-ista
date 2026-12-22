@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import logging
+from copy import deepcopy
 from typing import Any
 
 import voluptuous as vol
-
 from homeassistant import config_entries
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
@@ -19,8 +19,8 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
-
 from mijn_ista_api import MijnIstaAPI, MijnIstaAuthError, MijnIstaConnectionError
+
 from .const import CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -63,7 +63,7 @@ async def _validate_credentials(
         return None, "invalid_auth"
     except MijnIstaConnectionError:
         return None, "cannot_connect"
-    except Exception:  # noqa: BLE001
+    except Exception:
         _LOGGER.exception("Unexpected error during mijn.ista.nl credential validation")
         return None, "unknown"
 
@@ -140,8 +140,24 @@ class MijnIstaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
 
-class MijnIstaOptionsFlowHandler(config_entries.OptionsFlowWithConfigEntry):
+class MijnIstaOptionsFlowHandler(config_entries.OptionsFlow):
     """Handle options flow for mijn.ista.nl."""
+
+    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
+        """Initialize the options flow with the entry's current options.
+
+        Mirrors the phased-out OptionsFlowWithConfigEntry: newer HA reports
+        that base class through frame detection, which cannot attribute
+        custom integrations on Windows (backslash paths vs. slash patterns)
+        and raises there instead of ignoring custom integrations.
+        """
+        self._config_entry = config_entry
+        self._options = deepcopy(dict(config_entry.options))
+
+    @property
+    def options(self) -> dict[str, Any]:
+        """Return a mutable copy of the config entry options."""
+        return self._options
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         if user_input is not None:

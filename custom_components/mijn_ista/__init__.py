@@ -4,19 +4,63 @@ from __future__ import annotations
 
 import logging
 
-from homeassistant.config_entries import ConfigEntry
+# Imported after homeassistant on purpose: HA's package init replaces
+# sys.modules["voluptuous"] with its probatio shim, and this module must
+# resolve to the same Schema implementation the rest of HA uses.
+import voluptuous as vol
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
-
+from homeassistant.helpers.selector import selector
 from mijn_ista_api import MijnIstaAPI
+
+from .const import DOMAIN, SERVICE_IMPORT_HISTORY
 from .coordinator import MijnIstaCoordinator
+from .history import async_clear_imported
 
 PLATFORMS = [Platform.SENSOR]
 
 _LOGGER = logging.getLogger(__name__)
 
 type MijnIstaConfigEntry = ConfigEntry[MijnIstaCoordinator]
+
+IMPORT_HISTORY_SCHEMA = vol.Schema(
+    {
+        vol.Optional("config_entry_id"): selector(
+            {"config_entry": {"integration": DOMAIN}}
+        ),
+    }
+)
+
+
+async def _async_handle_import_history(call: ServiceCall) -> None:
+    """Force a historic re-import: clear the marker, then refresh.
+
+    Clearing the marker makes every month sensor fire all months ista
+    reports again on its next update. Already-recorded months get a
+    duplicate row at the same timestamp, which is harmless for history
+    charts and statistics.
+    """
+    hass = call.hass
+    target_id = call.data.get("config_entry_id")
+    entries = [
+        entry
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.state is ConfigEntryState.LOADED
+        and (target_id is None or entry.entry_id == target_id)
+    ]
+    if not entries:
+        _LOGGER.warning(
+            "import_history: no loaded %s config entry%s",
+            DOMAIN,
+            f" matching {target_id}" if target_id else "",
+        )
+        return
+    for entry in entries:
+        await async_clear_imported(hass, entry.entry_id)
+        if entry.runtime_data is not None:
+            await entry.runtime_data.async_request_refresh()
 
 
 async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
@@ -52,6 +96,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: MijnIstaConfigEntry) -> 
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
+
+    if not hass.services.has_service(DOMAIN, SERVICE_IMPORT_HISTORY):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_IMPORT_HISTORY,
+            _async_handle_import_history,
+            schema=IMPORT_HISTORY_SCHEMA,
+        )
 
     return True
 

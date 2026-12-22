@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -13,11 +14,18 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
-
 from mijn_ista_api import MijnIstaAPI, MijnIstaAuthError, MijnIstaConnectionError
+
 from .const import CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
+
+# Newer HA accepts ``config_entry`` explicitly in DataUpdateCoordinator;
+# passing it avoids the ContextVar fallback that newer versions report as an
+# error. The hacs floor (HA 2024.1) has no such keyword, hence the guard.
+_COORDINATOR_HAS_CONFIG_ENTRY = (
+    "config_entry" in inspect.signature(DataUpdateCoordinator.__init__).parameters
+)
 
 
 # ── data model ──────────────────────────────────────────────────────────────
@@ -300,6 +308,7 @@ class MijnIstaCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(
                 hours=entry.options.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
             ),
+            **({"config_entry": entry} if _COORDINATOR_HAS_CONFIG_ENTRY else {}),
         )
 
     async def _async_update_data(self) -> dict[str, CustomerData]:

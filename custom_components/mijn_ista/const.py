@@ -10,6 +10,7 @@ DEVICE_NAME: Final = "mijn.ista.nl"
 
 DEFAULT_UPDATE_INTERVAL: Final = 24  # hours
 CONF_UPDATE_INTERVAL: Final = "update_interval"
+SERVICE_IMPORT_HISTORY: Final = "import_history"
 
 # Client-side translation for service names returned by the API in Dutch
 SERVICE_NAME_TRANSLATIONS: Final[dict[str, str]] = {

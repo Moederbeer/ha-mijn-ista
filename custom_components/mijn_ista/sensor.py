@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -22,15 +22,14 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.entity_registry import (
-    async_entries_for_config_entry,
-    async_get as async_get_entity_registry,
-)
+from homeassistant.helpers.entity_registry import async_entries_for_config_entry
+from homeassistant.helpers.entity_registry import async_get as async_get_entity_registry
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, MANUFACTURER, SERVICE_NAME_TRANSLATIONS
 from .coordinator import CustomerData, MijnIstaCoordinator, MonthEntry
+from .history import async_import_missing_months
 
 PARALLEL_UPDATES = 0
 
@@ -108,12 +107,19 @@ class MijnIstaSensor(CoordinatorEntity, SensorEntity):
         value_fn: Callable[[CustomerData], Any],
         attrs_fn: Callable[[CustomerData], dict[str, Any]] | None = None,
         last_reset_fn: Callable[[CustomerData], datetime | None] | None = None,
+        entry_id: str | None = None,
+        history_fn: Callable[[CustomerData], list[tuple[int, int, Any]]] | None = None,
     ) -> None:
         super().__init__(coordinator)
         self._cuid = cuid
         self._value_fn = value_fn
         self._attrs_fn = attrs_fn
         self._last_reset_fn = last_reset_fn
+        # Historic data import: when set, (year, month, value) triples for
+        # past months are backfilled into the recorder (see history.py).
+        self._history_entry_id = entry_id
+        self._history_fn = history_fn
+        self._history_pending = False
         self._attr_unique_id = f"{DOMAIN}_{cuid}_{unique_id_suffix}"
         self._attr_name = name
         self._attr_native_unit_of_measurement = unit
@@ -170,6 +176,60 @@ class MijnIstaSensor(CoordinatorEntity, SensorEntity):
         except (KeyError, IndexError, TypeError, AttributeError, ValueError):
             return None
 
+    # ── historic data import ────────────────────────────────────────────────
+
+    async def async_added_to_hass(self) -> None:
+        """Register with the coordinator and backfill historic months."""
+        await super().async_added_to_hass()
+        if self._history_fn is not None and self._history_entry_id is not None:
+            await self._async_sync_history()
+
+    def _handle_coordinator_update(self) -> None:
+        """Write the new state and pick up months that arrived late.
+
+        The first refresh can return only partial history (the API loads
+        month shards over time), and ista publishes new months later on;
+        both are picked up here so every reported month ends up recorded.
+        """
+        super()._handle_coordinator_update()
+        if (
+            self._history_fn is not None
+            and self._history_entry_id is not None
+            and not self._history_pending
+        ):
+            self._history_pending = True
+            self.hass.async_create_task(self._async_sync_history_guarded())
+
+    async def _async_sync_history_guarded(self) -> None:
+        """Run the history sync, clearing the in-flight guard afterwards."""
+        try:
+            await self._async_sync_history()
+        finally:
+            self._history_pending = False
+
+    async def _async_sync_history(self) -> None:
+        """Import any months ista reports that the recorder has not seen."""
+        if (
+            not self.coordinator.data
+            or self._history_fn is None
+            or self._history_entry_id is None
+        ):
+            return
+        customer = self.coordinator.data.get(self._cuid)
+        if customer is None:
+            return
+        try:
+            months = self._history_fn(customer)
+        except (KeyError, IndexError, TypeError, AttributeError):
+            return
+        await async_import_missing_months(
+            self.hass,
+            self._history_entry_id,
+            entity_id=self.entity_id,
+            unique_id=self._attr_unique_id,
+            months=months,
+        )
+
 
 # ── sensor factory ──────────────────────────────────────────────────────────
 
@@ -178,6 +238,7 @@ def _build_sensors(
     coordinator: MijnIstaCoordinator,
     cuid: str,
     customer: CustomerData,
+    entry_id: str | None = None,
 ) -> list[MijnIstaSensor]:
     """Build the complete sensor list for one property (Cuid)."""
     sensors: list[MijnIstaSensor] = []
@@ -395,10 +456,16 @@ def _build_sensors(
                     else {}
                 ),
                 last_reset_fn=lambda c, s=sid: (
-                    datetime(me.year, me.month, 1, tzinfo=timezone.utc)
+                    datetime(me.year, me.month, 1, tzinfo=UTC)
                     if (me := _find_month(c.monthly, s)) is not None
                     else None
                 ),
+                entry_id=entry_id,
+                history_fn=lambda c, s=sid: [
+                    (me.year, me.month, me.services[s].total_consumption)
+                    for me in c.monthly
+                    if s in me.services and me.services[s].total_consumption is not None
+                ],
             )
         )
 
@@ -461,7 +528,7 @@ def _build_sensors(
                         else {}
                     ),
                     last_reset_fn=lambda c, s=sid: (
-                        datetime(me.year, me.month, 1, tzinfo=timezone.utc)
+                        datetime(me.year, me.month, 1, tzinfo=UTC)
                         if (me := _find_month(c.monthly, s)) is not None
                         else None
                     ),
@@ -486,6 +553,12 @@ def _build_sensors(
                     if me.avg_temp is not None
                 ],
             },
+            entry_id=entry_id,
+            history_fn=lambda c: [
+                (me.year, me.month, me.avg_temp)
+                for me in c.monthly
+                if me.avg_temp is not None
+            ],
         )
     )
     sensors.append(
@@ -518,7 +591,9 @@ async def async_setup_entry(
     entities: list[MijnIstaSensor] = []
     if coordinator.data:
         for cuid, customer in coordinator.data.items():
-            built = _build_sensors(coordinator, cuid, customer)
+            built = _build_sensors(
+                coordinator, cuid, customer, entry_id=config_entry.entry_id
+            )
             _LOGGER.debug("Registering %d sensors for cuid=%s", len(built), cuid)
             entities.extend(built)
 

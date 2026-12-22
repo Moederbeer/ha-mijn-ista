@@ -38,5 +38,17 @@
         }
       }
     }
+  },
+  "services": {
+    "import_history": {
+      "name": "Import historic data",
+      "description": "Backfill ista's historic monthly consumption into Home Assistant history and re-run the import for months that were not recorded yet.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Config entry",
+          "description": "The ista Nederland entry to re-import (default: all loaded entries)."
+        }
+      }
+    }
   }
 }

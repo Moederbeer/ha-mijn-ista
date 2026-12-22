@@ -38,5 +38,17 @@
         }
       }
     }
+  },
+  "services": {
+    "import_history": {
+      "name": "Historische data importeren",
+      "description": "Werkt eerdere maanden van ista achteraf in de HA-geschiedenis en voert de import opnieuw uit voor maanden die nog niet zijn vastgelegd.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Configuratievermelding",
+          "description": "De ista Nederland-vermelding waarbij moet worden geïmporteerd (standaard: alle geladen vermeldingen)."
+        }
+      }
+    }
   }
 }

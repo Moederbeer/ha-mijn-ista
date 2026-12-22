@@ -1,0 +1,14 @@
+import_history:
+  name: Import historic data
+  description: >-
+    Backfill ista's historic monthly consumption into Home Assistant
+    history for the Month and Temperature sensors, and re-run the import
+    for any month that has not been recorded yet.
+  fields:
+    config_entry_id:
+      name: Config entry
+      description: "The ista Nederland entry to re-import (default: all loaded entries)."
+      required: false
+      selector:
+        config_entry:
+          integration: mijn_ista

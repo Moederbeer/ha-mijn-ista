@@ -109,6 +109,8 @@ attributes:
   ...
 ```
 
+Prior months are additionally backfilled into Home Assistant's own long-term history — see [Historic data import](#historic-data-import).
+
 ### Temperature sensors
 
 Outdoor temperature data comes from KNMI (Royal Netherlands Meteorological Institute) via the ista API. The value for the most recent month may be `unavailable` because KNMI data is finalized with a delay.
@@ -116,6 +118,25 @@ Outdoor temperature data comes from KNMI (Royal Netherlands Meteorological Insti
 ### Building averages
 
 Building average sensors show the average consumption for your entire building or complex during the same period. Useful for comparing your own usage against your neighbours.
+
+### Historic data import
+
+Every month ista reports for the `{Service} Month` and `Temperature` sensors is automatically backfilled into Home Assistant's history (recorder). Each month is recorded once, timestamped at the start of that month (UTC), so history graphs and long-term statistics fill in with months of data right after setup or an update.
+
+- Import depth equals what ista exposes through its API (typically 20+ months); older months no longer exist on ista's side.
+- Restarts and reloads never duplicate rows — imported months are remembered in `.storage/mijn_ista_history_import`.
+- A month whose temperature is not yet finalized by KNMI is picked up on a later update, once the value becomes available.
+
+To force a re-import (for example after purging history), use the service:
+
+```yaml
+action: mijn_ista.import_history
+# Optionally limit to one config entry:
+# data:
+#   config_entry_id: <entry-id>
+```
+
+Already recorded months are written again at the same timestamps; duplicate rows at identical timestamps are harmless for graphs and statistics.
 
 ---
 
